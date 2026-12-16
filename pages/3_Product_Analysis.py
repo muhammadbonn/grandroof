@@ -1,6 +1,7 @@
 
 import streamlit as st
 import plotly.express as px
+import plotly.graph_objects as go
 import arabic_reshaper
 
 from bidi.algorithm import get_display
@@ -10,14 +11,12 @@ from src.analytics import product_performance
 
 
 # =====================================================
-# 1. ARABIC TEXT SUPPORT
+# 1. ARABIC DISPLAY
 # =====================================================
 
 def fix_arabic(text):
-    """
-    Reshape Arabic characters and apply RTL display order.
-    Used for visualization labels only.
-    """
+    """Prepare Arabic text for Plotly SVG labels only."""
+
     if text is None:
         return ""
 
@@ -26,8 +25,9 @@ def fix_arabic(text):
     if "?" in text:
         return text
 
-    reshaped = arabic_reshaper.reshape(text)
-    return get_display(reshaped)
+    return get_display(
+        arabic_reshaper.reshape(text)
+    )
 
 
 # =====================================================
@@ -41,6 +41,7 @@ st.set_page_config(
 )
 
 st.title("Product Analysis ☕")
+
 st.caption(
     "Analyze product performance, sales contribution, "
     "and quantity sold."
@@ -48,7 +49,7 @@ st.caption(
 
 
 # =====================================================
-# 3. LOAD AND FILTER DATA
+# 3. LOAD DATA
 # =====================================================
 
 df = date_filter(
@@ -71,14 +72,16 @@ if products.empty:
     st.warning("No product data available.")
     st.stop()
 
-# Create display labels without changing original product names.
+# Keep original product names untouched.
+# Create separate labels exclusively for charts.
+
 products["product_display"] = (
     products["product"].apply(fix_arabic)
 )
 
 
 # =====================================================
-# 5. PRODUCT ANALYSIS CONTROLS
+# 5. CONTROLS
 # =====================================================
 
 st.divider()
@@ -98,7 +101,7 @@ metric = st.radio(
 
 
 # =====================================================
-# 6. TOP PRODUCTS CHART
+# 6. TOP PRODUCTS
 # =====================================================
 
 if metric == "Sales value":
@@ -137,21 +140,34 @@ fig = px.bar(
         "product_display": "Product",
     },
     text_auto=".2s",
+    hover_data={
+        "product": True,
+        x_col: ":,.2f",
+        "product_display": False,
+    },
 )
 
 fig.update_layout(
+    height=max(500, top_n * 38),
     yaxis={
         "categoryorder": "total ascending",
+        "automargin": True,
     },
-    height=max(500, top_n * 35),
-    hoverlabel=dict(
-        namelength=-1
+    xaxis={
+        "title": x_label,
+    },
+    margin=dict(
+        l=20,
+        r=25,
+        t=65,
+        b=50,
     ),
 )
 
 st.plotly_chart(
     fig,
     use_container_width=True,
+    config={"responsive": True},
 )
 
 
@@ -167,62 +183,112 @@ pareto = (
     .sort_values("total_sales", ascending=False)
     .head(top_n)
     .copy()
+    .reset_index(drop=True)
 )
+
+pareto["rank"] = pareto.index + 1
 
 pareto["cumulative_share"] = (
     pareto["sales_share_pct"].cumsum()
 )
 
+
+# Horizontal contribution chart
+
 pareto_fig = px.bar(
-    pareto,
-    x="product_display",
-    y="sales_share_pct",
+    pareto.sort_values("sales_share_pct"),
+    x="sales_share_pct",
+    y="product_display",
+    orientation="h",
     title=f"Sales Contribution — Top {top_n} Products",
     labels={
         "product_display": "Product",
-        "sales_share_pct": "Share of Sales (%)",
+        "sales_share_pct": "Share of Total Sales (%)",
     },
-)
-
-pareto_fig.add_scatter(
-    x=pareto["product_display"],
-    y=pareto["cumulative_share"],
-    mode="lines+markers",
-    name="Cumulative Share (%)",
-    yaxis="y2",
+    text_auto=".2f",
+    hover_data={
+        "product": True,
+        "total_sales": ":,.2f",
+        "sales_share_pct": ":.2f",
+        "product_display": False,
+    },
 )
 
 pareto_fig.update_layout(
-    yaxis2={
-        "overlaying": "y",
-        "side": "right",
-        "title": "Cumulative Share (%)",
+    height=max(500, top_n * 38),
+    yaxis={
+        "categoryorder": "total ascending",
+        "automargin": True,
     },
-    height=550,
+    xaxis_title="Share of Total Sales (%)",
+    margin=dict(
+        l=20,
+        r=25,
+        t=65,
+        b=50,
+    ),
 )
 
 st.plotly_chart(
     pareto_fig,
     use_container_width=True,
+    config={"responsive": True},
 )
 
 
 # =====================================================
-# 8. PRODUCT PERFORMANCE TABLE
+# 8. CUMULATIVE SALES CONTRIBUTION
+# =====================================================
+
+st.subheader("Cumulative Sales Contribution")
+
+cumulative_fig = go.Figure()
+
+cumulative_fig.add_trace(
+    go.Scatter(
+        x=pareto["rank"],
+        y=pareto["cumulative_share"],
+        mode="lines+markers",
+        customdata=pareto[["product"]],
+        hovertemplate=(
+            "Rank: %{x}<br>"
+            "Product: %{customdata[0]}<br>"
+            "Cumulative share: %{y:.2f}%"
+            "<extra></extra>"
+        ),
+        name="Cumulative Share",
+    )
+)
+
+cumulative_fig.update_layout(
+    xaxis_title="Product Rank",
+    yaxis_title="Cumulative Sales Share (%)",
+    height=400,
+    hovermode="x unified",
+    margin=dict(l=20, r=20, t=30, b=50),
+)
+
+st.plotly_chart(
+    cumulative_fig,
+    use_container_width=True,
+    config={"responsive": True},
+)
+
+
+# =====================================================
+# 9. PRODUCT PERFORMANCE TABLE
 # =====================================================
 
 st.divider()
 st.subheader("Product Performance Table")
 
-display_products = products.copy()
+# IMPORTANT:
+# Use original Arabic names in Streamlit tables.
+# Do NOT apply arabic_reshaper or get_display here.
 
-display_products["product"] = (
-    display_products["product"].apply(fix_arabic)
-)
-
-display_products = display_products.drop(
+display_products = products.drop(
     columns=["product_display"]
-)
+).copy()
 
 st.dataframe(
     display_products,
@@ -232,7 +298,7 @@ st.dataframe(
 
 
 # =====================================================
-# 9. DOWNLOAD REPORT
+# 10. DOWNLOAD REPORT
 # =====================================================
 
 csv_data = products.drop(
@@ -251,7 +317,7 @@ st.download_button(
 
 
 # =====================================================
-# 10. DATA QUALITY NOTE
+# 11. DATA QUALITY
 # =====================================================
 
 if products["product"].astype(str).str.contains(
@@ -260,6 +326,5 @@ if products["product"].astype(str).str.contains(
 
     st.warning(
         "Some product names contain question marks. "
-        "Arabic reshaping cannot recover characters that "
-        "were already lost in the source data."
+        "Please verify the original source data."
     )
